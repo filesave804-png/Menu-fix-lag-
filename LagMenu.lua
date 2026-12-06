@@ -1,4 +1,4 @@
--- LagMenu v5: mặc định chỉ ẨN. Xóa là lệnh riêng (giữ quái + NPC + nhân vật)
+-- LagMenu v6: mặc định chỉ ẨN. Xóa là lệnh riêng (giữ quái + NPC + nhân vật). Có sàn bật/tắt
 local genv = (getgenv and getgenv()) or _G
 local SG = game:GetService("StarterGui")
 local function note(t)
@@ -16,7 +16,7 @@ local P = Plrs.LocalPlayer
 local T = W:WaitForChild("Terrain")
 
 -- ===== CẤU HÌNH =====
-local DEF = {map=true, fx=true, lite=true, fps=true, mute=true} -- bật khi chạy lần đầu
+local DEF = {map=true, fx=true, lite=true, fps=true, mute=true} -- bật khi chạy lần đầu (thêm floor=true nếu muốn tự bật sàn)
 local ALWAYS_DEFAULT = false
 local AUTO_SCAN = true
 
@@ -30,9 +30,10 @@ local sMap, sFx, sTex, sMat, sLite = setmetatable({}, weak), setmetatable({}, we
 local f, tg, g, guiParent, delBtn
 local paints = {}
 local delOn = false
+local floorPart, floorY, floorConn
 
 -- ===== LƯU SETTINGS =====
-local FILE = "LagMenu5_settings.json"
+local FILE = "LagMenu6_settings.json"
 local canFS = (writefile and readfile and isfile) and true or false
 local cfg = {}
 if canFS then pcall(function() if isfile(FILE) then cfg = HS:JSONDecode(readfile(FILE)) end end) end
@@ -67,6 +68,7 @@ local function topOf(v)
     if c.Parent == W then return c end
 end
 local function inScope(v)
+    if v == floorPart then return false end
     local top = topOf(v)
     if not top or SKIP[top.Name] or top:IsA("Camera") or top:IsA("Terrain") then return false end
     if hasHum(v) then return false end
@@ -183,6 +185,25 @@ end
 function A.r3d(on) R:Set3dRenderingEnabled(not on) end
 function A.fps(on) pcall(function() setfpscap(on and 30 or 60) end) end
 function A.mute(on) pcall(function() UserSettings():GetService("UserGameSettings").MasterVolume = on and 0 or 1 end) end
+function A.floor(on)
+    if floorConn then floorConn:Disconnect(); floorConn = nil end
+    if floorPart then pcall(function() floorPart:Destroy() end); floorPart = nil end
+    if on then
+        floorPart = Instance.new("Part")
+        floorPart.Name = "LagFloor"
+        floorPart.Size = Vector3.new(60, 1, 60); floorPart.Anchored = true
+        floorPart.Transparency = 1; floorPart.Parent = W
+        floorY = nil
+        floorConn = C(R.Heartbeat, function()
+            local c = P.Character
+            local r = c and c:FindFirstChild("HumanoidRootPart")
+            if not r or not floorPart then return end
+            local y = r.Position.Y
+            if not floorY or y < floorY - 4 then floorY = y - 3.5 end
+            floorPart.CFrame = CFrame.new(r.Position.X, floorY, r.Position.Z)
+        end)
+    end
+end
 
 local function setFeat(k, on)
     st[k] = on
@@ -195,6 +216,7 @@ end
 local function strong(inst, top)
     for _, c in ipairs(inst:GetChildren()) do
         if c:IsA("Camera") or c:IsA("Terrain") or c:IsA("Humanoid") then
+        elseif c == floorPart then
         elseif top and SKIP[c.Name] then
         elseif Plrs:GetPlayerFromCharacter(c) then
         elseif c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
@@ -238,7 +260,8 @@ C(W.DescendantAdded, function(v)
 end)
 
 -- ===== LỆNH CHAT =====
-local FEAT = {an="map", fx="fx", tex="tex", mat="mat", lite="lite", ["3d"]="r3d", fps="fps", mute="mute"}
+local FEAT = {an="map", fx="fx", tex="tex", mat="mat", lite="lite", ["3d"]="r3d",
+    fps="fps", mute="mute", floor="floor"}
 local last, lastT = "", 0
 local function toggleMenu()
     if not f then note("Menu chưa tạo được") return end
@@ -264,7 +287,7 @@ local function handle(msg)
     elseif FEAT[c] then
         local k = FEAT[c]; setFeat(k, not st[k]); note(c .. ": " .. (st[k] and "BẬT" or "TẮT"))
     elseif c == "help" then
-        note("!an !hien !fx !tex !mat !lite !3d !fps !mute !quet !menu !bat !tat | !xoa = XÓA map")
+        note("!an !hien !floor !fx !tex !mat !lite !3d !fps !mute !quet !menu !bat !tat | !xoa = XÓA map")
     end
 end
 C(P.Chatted, handle)
@@ -304,8 +327,8 @@ local function makeDrag(handle_, target, onTap)
 end
 
 local items = {
-    {"map", "Ẩn map"}, {"fx", "Tắt hiệu ứng"}, {"tex", "Tắt texture map"},
-    {"mat", "Vật liệu nhẵn (map)"}, {"lite", "Tắt bóng/sương/nước"},
+    {"map", "Ẩn map"}, {"floor", "Sàn khóa độ cao"}, {"fx", "Tắt hiệu ứng"},
+    {"tex", "Tắt texture map"}, {"mat", "Vật liệu nhẵn (map)"}, {"lite", "Tắt bóng/sương/nước"},
     {"r3d", "Tắt hình 3D"}, {"fps", "FPS 30"}, {"mute", "Tắt âm thanh"},
 }
 
@@ -323,8 +346,8 @@ local okGui, errGui = pcall(function()
     if not guiParent then error("không gắn được menu") end
 
     f = Instance.new("Frame", g)
-    f.Size = UDim2.fromOffset(190, 270)
-    local x, y = clampPos(cfg.fx_ or 70, cfg.fy_ or 60, 190, 270)
+    f.Size = UDim2.fromOffset(190, 280)
+    local x, y = clampPos(cfg.fx_ or 70, cfg.fy_ or 60, 190, 280)
     f.Position = UDim2.fromOffset(x, y)
     f.BackgroundColor3 = Color3.fromRGB(25, 25, 25); f.BorderSizePixel = 0
     Instance.new("UICorner", f)
@@ -408,6 +431,7 @@ local function watch()
     if st.r3d then R:Set3dRenderingEnabled(false) end
     if st.fps then A.fps(true) end
     if st.mute then A.mute(true) end
+    if st.floor and (not floorPart or not floorPart.Parent) then A.floor(true) end
 end
 
 C(W.ChildAdded, function(v) if AUTO_SCAN then rescan() end end)
@@ -451,6 +475,7 @@ genv.LagMenu_Stop = function()
     stopped = true
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
     pcall(function() if g then g:Destroy() end end)
+    pcall(function() if floorPart then floorPart:Destroy() end end)
 end
 
 -- ===== TỰ BẬT KHI CHẠY (chỉ ẩn, KHÔNG xóa) =====
