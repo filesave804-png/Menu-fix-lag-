@@ -1,4 +1,4 @@
--- LagMenu v4: chỉ ẩn, KHÔNG xóa gì
+-- LagMenu v5: mặc định chỉ ẨN. Xóa là lệnh riêng (giữ quái + NPC + nhân vật)
 local genv = (getgenv and getgenv()) or _G
 local SG = game:GetService("StarterGui")
 local function note(t)
@@ -15,7 +15,8 @@ local Plrs = game:GetService("Players")
 local P = Plrs.LocalPlayer
 local T = W:WaitForChild("Terrain")
 
-local DEF = {map=true, fx=true, lite=true, fps=true, mute=true}
+-- ===== CẤU HÌNH =====
+local DEF = {map=true, fx=true, lite=true, fps=true, mute=true} -- bật khi chạy lần đầu
 local ALWAYS_DEFAULT = false
 local AUTO_SCAN = true
 
@@ -26,11 +27,12 @@ local weak = {__mode = "k"}
 local st, orig = {}, {}
 local sMap, sFx, sTex, sMat, sLite = setmetatable({}, weak), setmetatable({}, weak),
     setmetatable({}, weak), setmetatable({}, weak), setmetatable({}, weak)
-local f, tg, g, guiParent
+local f, tg, g, guiParent, delBtn
 local paints = {}
+local delOn = false
 
 -- ===== LƯU SETTINGS =====
-local FILE = "LagMenu4_settings.json"
+local FILE = "LagMenu5_settings.json"
 local canFS = (writefile and readfile and isfile) and true or false
 local cfg = {}
 if canFS then pcall(function() if isfile(FILE) then cfg = HS:JSONDecode(readfile(FILE)) end end) end
@@ -48,14 +50,9 @@ local function save()
 end
 note("[1/4] Khởi tạo OK")
 
--- ===== LOGIC (chỉ ẩn) =====
-local mapRef
-local function Map()
-    if not mapRef or not mapRef.Parent then mapRef = W:FindFirstChild("Map") end
-    return mapRef
-end
-local function inMap(v) local m = Map(); return m ~= nil and v:IsDescendantOf(m) end
--- bộ phận của quái/NPC/người chơi thì bỏ qua
+-- ===== PHẠM VI: mọi thứ trong workspace trừ quái/NPC/nhân vật =====
+local SKIP = {Camera=true, Terrain=true, Enemies=true, NPCs=true, Characters=true, _WorldOrigin=true}
+
 local function hasHum(v)
     local p = v.Parent
     while p and p ~= W do
@@ -64,12 +61,24 @@ local function hasHum(v)
     end
     return false
 end
+local function topOf(v)
+    local c = v
+    while c.Parent and c.Parent ~= W do c = c.Parent end
+    if c.Parent == W then return c end
+end
+local function inScope(v)
+    local top = topOf(v)
+    if not top or SKIP[top.Name] or top:IsA("Camera") or top:IsA("Terrain") then return false end
+    if hasHum(v) then return false end
+    return true
+end
 
+-- ===== LOGIC ẨN =====
 local FXC = {"ParticleEmitter","Trail","Beam","Fire","Smoke","Sparkles"}
 local function isFx(v) for _, c in ipairs(FXC) do if v:IsA(c) then return true end end return v:IsA("Light") end
 
 local function doMap(v)
-    if v:IsA("BasePart") and inMap(v) and not hasHum(v) then
+    if v:IsA("BasePart") and inScope(v) then
         if sMap[v] == nil then sMap[v] = v.Transparency end
         v.Transparency = 1; v.CastShadow = false
     end
@@ -81,17 +90,19 @@ local function doFx(v)
     end
 end
 local function doTex(v)
-    if not inMap(v) or hasHum(v) then return end
-    if v:IsA("Decal") or v:IsA("Texture") then
+    if not (v:IsA("Decal") or v:IsA("Texture") or v:IsA("MeshPart")) or not inScope(v) then return end
+    if v:IsA("MeshPart") then
+        if v.TextureID ~= "" then
+            if sTex[v] == nil then sTex[v] = v.TextureID end
+            v.TextureID = ""
+        end
+    else
         if sTex[v] == nil then sTex[v] = v.Transparency end
         v.Transparency = 1
-    elseif v:IsA("MeshPart") and v.TextureID ~= "" then
-        if sTex[v] == nil then sTex[v] = v.TextureID end
-        v.TextureID = ""
     end
 end
 local function doMat(v)
-    if v:IsA("BasePart") and inMap(v) and not hasHum(v) then
+    if v:IsA("BasePart") and inScope(v) then
         if sMat[v] == nil then sMat[v] = {v.Material, v.Reflectance} end
         v.Material = Enum.Material.SmoothPlastic; v.Reflectance = 0
     end
@@ -141,8 +152,7 @@ end
 local A = {}
 function A.map(on)
     if on then
-        local m = Map()
-        if m then sweepList(m:GetDescendants(), doMap) end
+        sweepWith(doMap)
         if orig.wt == nil then orig.wt = T.WaterTransparency end
         T.WaterTransparency = 1
     else
@@ -181,6 +191,34 @@ local function setFeat(k, on)
     save()
 end
 
+-- ===== XÓA (lệnh riêng, không hoàn tác) =====
+local function strong(inst, top)
+    for _, c in ipairs(inst:GetChildren()) do
+        if c:IsA("Camera") or c:IsA("Terrain") or c:IsA("Humanoid") then
+        elseif top and SKIP[c.Name] then
+        elseif Plrs:GetPlayerFromCharacter(c) then
+        elseif c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
+        elseif c:FindFirstChildWhichIsA("Humanoid", true) then strong(c, false)
+        elseif c:IsA("BasePart") or c:IsA("Model") or c:IsA("Folder") then
+            pcall(c.Destroy, c)
+        end
+    end
+end
+local function deleteAll()
+    strong(W, true)
+    pcall(function() T:Clear() end)
+end
+local function startDelete()
+    if delOn then return end
+    delOn = true
+    pcall(deleteAll)
+    if delBtn then
+        delBtn.Text = "ĐÃ XÓA MAP (đang tự dọn)"
+        delBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
+    end
+    note("Đã xóa map (giữ quái, NPC). Không hoàn tác")
+end
+
 -- ===== QUÉT KHI QUA MAP KHÁC =====
 local lastScan = 0
 local function rescan()
@@ -216,6 +254,7 @@ local function handle(msg)
     if msg == last and tick() - lastT < 0.5 then return end
     last, lastT = msg, tick()
     if c == "hien" then setFeat("map", false); note("Đã hiện map")
+    elseif c == "xoa" then startDelete()
     elseif c == "quet" then lastScan = 0; rescan(); note("Đã quét lại")
     elseif c == "menu" then toggleMenu()
     elseif c == "bat" then for k, v in pairs(DEF) do setFeat(k, v) end; note("Đã bật mặc định")
@@ -225,7 +264,7 @@ local function handle(msg)
     elseif FEAT[c] then
         local k = FEAT[c]; setFeat(k, not st[k]); note(c .. ": " .. (st[k] and "BẬT" or "TẮT"))
     elseif c == "help" then
-        note("!an !hien !fx !tex !mat !lite !3d !fps !mute !quet !menu !bat !tat")
+        note("!an !hien !fx !tex !mat !lite !3d !fps !mute !quet !menu !bat !tat | !xoa = XÓA map")
     end
 end
 C(P.Chatted, handle)
@@ -284,8 +323,8 @@ local okGui, errGui = pcall(function()
     if not guiParent then error("không gắn được menu") end
 
     f = Instance.new("Frame", g)
-    f.Size = UDim2.fromOffset(190, 240)
-    local x, y = clampPos(cfg.fx_ or 70, cfg.fy_ or 60, 190, 240)
+    f.Size = UDim2.fromOffset(190, 270)
+    local x, y = clampPos(cfg.fx_ or 70, cfg.fy_ or 60, 190, 270)
     f.Position = UDim2.fromOffset(x, y)
     f.BackgroundColor3 = Color3.fromRGB(25, 25, 25); f.BorderSizePixel = 0
     Instance.new("UICorner", f)
@@ -304,11 +343,16 @@ local okGui, errGui = pcall(function()
     local lay = Instance.new("UIListLayout", sf)
     lay.Padding = UDim.new(0, 3); lay.HorizontalAlignment = Enum.HorizontalAlignment.Center
 
+    local function btn(text)
+        local b = Instance.new("TextButton", sf)
+        b.Size = UDim2.new(1, -10, 0, 26); b.BorderSizePixel = 0; b.Text = text
+        b.Font = Enum.Font.Gotham; b.TextSize = 12; b.TextColor3 = Color3.new(1, 1, 1)
+        b.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+        return b
+    end
     for _, it in ipairs(items) do
         local k, name = it[1], it[2]
-        local b = Instance.new("TextButton", sf)
-        b.Size = UDim2.new(1, -10, 0, 26); b.BorderSizePixel = 0
-        b.Font = Enum.Font.Gotham; b.TextSize = 12; b.TextColor3 = Color3.new(1, 1, 1)
+        local b = btn(name)
         paints[k] = function()
             b.Text = name .. ": " .. (st[k] and "BẬT" or "TẮT")
             b.BackgroundColor3 = st[k] and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(60, 60, 60)
@@ -316,6 +360,17 @@ local okGui, errGui = pcall(function()
         paints[k]()
         b.MouseButton1Click:Connect(function() setFeat(k, not st[k]) end)
     end
+
+    delBtn = btn("XÓA MAP (vĩnh viễn)")
+    delBtn.BackgroundColor3 = Color3.fromRGB(150, 45, 45)
+    local sure = false
+    delBtn.MouseButton1Click:Connect(function()
+        if delOn then return end
+        if not sure then
+            sure = true; delBtn.Text = "Bấm lần nữa để xác nhận"
+            task.delay(3, function() if not delOn then sure = false; delBtn.Text = "XÓA MAP (vĩnh viễn)" end end)
+        else startDelete() end
+    end)
 
     tg = Instance.new("TextButton", g)
     tg.Size = UDim2.fromOffset(40, 40)
@@ -355,19 +410,10 @@ local function watch()
     if st.mute then A.mute(true) end
 end
 
-local hookConn
-local function hookMap()
-    if hookConn then hookConn:Disconnect() end
-    local m = Map()
-    if m then hookConn = C(m.ChildAdded, function() if AUTO_SCAN then rescan() end end) end
-end
-hookMap()
-C(W.ChildAdded, function(v)
-    if v.Name == "Map" then mapRef = nil; hookMap(); if AUTO_SCAN then rescan() end end
-end)
+C(W.ChildAdded, function(v) if AUTO_SCAN then rescan() end end)
 C(P.CharacterAdded, function() task.wait(2); if AUTO_SCAN then rescan() end end)
 
-local tw, tp, lastPos = 0, 0, nil
+local tw, tp, td, lastPos = 0, 0, 0, nil
 C(R.Heartbeat, function(dt)
     if stopped then return end
     local n = #queue
@@ -382,6 +428,10 @@ C(R.Heartbeat, function(dt)
     end
     tw = tw + dt
     if tw >= 3 then tw = 0; pcall(watch) end
+    if delOn then
+        td = td + dt
+        if td >= 1 then td = 0; pcall(deleteAll) end
+    end
     tp = tp + dt
     if tp >= 0.5 then
         tp = 0
@@ -403,7 +453,7 @@ genv.LagMenu_Stop = function()
     pcall(function() if g then g:Destroy() end end)
 end
 
--- ===== TỰ BẬT KHI CHẠY =====
+-- ===== TỰ BẬT KHI CHẠY (chỉ ẩn, KHÔNG xóa) =====
 task.spawn(function()
     for _, it in ipairs(items) do
         local k = it[1]
@@ -412,5 +462,5 @@ task.spawn(function()
         if on then setFeat(k, true) end
     end
     save()
-    note("[4/4] Chạy xong")
+    note("[4/4] Chạy xong (chỉ ẩn, chưa xóa)")
 end)
